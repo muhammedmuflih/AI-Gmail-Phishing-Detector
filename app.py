@@ -3,7 +3,7 @@ AI Phishing Detector - Gmail.com Exclusive
 Keywords Only Version - No OTP Required
 """
 
-from flask import Flask, render_template, request, jsonify, session, redirect, url_for
+from flask import Flask, Response, render_template, request, jsonify, session, redirect, url_for, abort
 from flask_socketio import SocketIO, emit
 import threading
 import time
@@ -109,16 +109,23 @@ dataset_updater = DatasetUpdater()
 # ============================================
 # Flask application setup
 # ============================================
-app = Flask(__name__)
-app.config['SECRET_KEY'] = os.getenv('SECRET_KEY', 'gmail-phishing-detector-keywords-only')
-app.config['SESSION_TYPE'] = 'filesystem'
-app.config['SESSION_PERMANENT'] = False
-app.config['SESSION_USE_SIGNER'] = True
-app.config['SESSION_COOKIE_SECURE'] = True
-app.config['SESSION_COOKIE_HTTPONLY'] = True
-app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+app = Flask(__name__, static_folder=None)
+app.config.update(
+    SECRET_KEY=os.environ.get("SECRET_KEY"),
+    SESSION_COOKIE_SECURE=True,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+)
 
-socketio = SocketIO(app, async_mode='threading', cors_allowed_origins="*")
+# Keep the historical handlers unbound from the public demo.
+socketio = SocketIO()
+
+
+@app.before_request
+def require_demo_route():
+    if request.endpoint not in {"index", "health", "gmail_demo_scan"}:
+        abort(404)
+
 
 # Global variables
 monitoring_active = False
@@ -737,77 +744,54 @@ def health():
     """Health check for gunicorn/Render"""
     return jsonify({'status': 'ok', 'service': 'AI Gmail Phishing Detector'}), 200
 
+DEMO_HTML = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gmail Phishing Detector Demo</title>
+</head>
+<body>
+  <main>
+    <h1>Gmail Phishing Detector Demo</h1>
+    <p>Classify four fictional email examples. This demo never connects to a mailbox.</p>
+    <button id="run" type="button">Analyze example emails</button>
+    <p id="status" role="status"></p>
+    <ul id="results"></ul>
+  </main>
+  <script>
+    const run = document.getElementById("run");
+    const results = document.getElementById("results");
+    const status = document.getElementById("status");
+    run.addEventListener("click", async () => {
+      run.disabled = true;
+      status.textContent = "Analyzing…";
+      results.replaceChildren();
+      try {
+        const response = await fetch("/gmail_demo_scan", {method: "POST"});
+        if (!response.ok) throw new Error("Request failed");
+        const data = await response.json();
+        for (const example of data.emails) {
+          const row = document.createElement("li");
+          row.textContent = `${example.subject} — ${example.category}, ${example.risk_level} risk`;
+          results.append(row);
+        }
+        status.textContent = `${data.count} examples analyzed.`;
+      } catch {
+        status.textContent = "The examples could not be analyzed. Please try again.";
+      } finally {
+        run.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>"""
+
+
 @app.route('/')
 def index():
     """Home page"""
-    return render_template('index.html')
-
-@app.route('/google_signin', methods=['POST'])
-def google_signin():
-    """Handle Google Sign-In"""
-    try:
-        data = request.get_json()
-        credential = data.get('credential')
-        
-        # Mock user for demo
-        mock_user = {
-            'success': True,
-            'name': 'Gmail User',
-            'email': 'user@gmail.com',
-            'picture': ''
-        }
-        
-        session['google_user'] = mock_user
-        session['email'] = mock_user['email']
-        
-        return jsonify(mock_user)
-        
-    except Exception as e:
-        print(f"Google Sign-In error: {e}")
-        return jsonify({'success': False, 'message': str(e)})
-
-@app.route('/gmail_test', methods=['POST'])
-def gmail_test():
-    """Test Gmail connection - No OTP"""
-    try:
-        data = request.get_json()
-        
-        if not data or 'email' not in data or 'password' not in data:
-            return jsonify({'success': False, 'message': 'Gmail email and app password required'})
-        
-        email_address = data['email'].strip().lower()
-        if not ('@gmail.com' in email_address or '@googlemail.com' in email_address):
-            return jsonify({'success': False, 'message': 'Please use a Gmail.com or Googlemail.com email address'})
-        
-        fetcher = GmailFetcher(
-            email_address=email_address,
-            password=data['password'].strip()
-        )
-        
-        result = fetcher.test_connection()
-        
-        if result['success']:
-            # Store in session - OTP not required
-            session['gmail_config'] = {
-                'email': email_address,
-                'password': data['password'].strip()
-            }
-            session['email'] = email_address
-            session['authenticated'] = True  # Mark as authenticated directly
-            
-            return jsonify({
-                'success': True,
-                'message': 'Gmail connection successful!',
-                'email': email_address,
-                'is_gmail': True,
-                'redirect': '/gmail_dashboard'
-            })
-        else:
-            return jsonify({'success': False, 'message': result.get('message', 'Connection failed')})
-            
-    except Exception as e:
-        print(f"Gmail test error: {e}")
-        return jsonify({'success': False, 'message': f'Gmail connection error: {str(e)}'})
+    return Response(DEMO_HTML, mimetype="text/html")
 
 @app.route('/gmail_dashboard')
 def gmail_dashboard():
@@ -967,32 +951,31 @@ def scan_gmail_inbox():
 
 @app.route('/gmail_demo_scan', methods=['POST'])
 def gmail_demo_scan():
-    """Gmail demo scan with categories"""
-    print("🎭 Starting Gmail demo scan...")
+    """Classify fixed examples without accessing a mailbox"""
     
     sample_emails = [
         {
             'uid': 'phishing_demo1',
-            'subject': 'URGENT: Your Gmail Account Has Been HACKED from Russia',
-            'from': 'Security Alert <security@gmail-account-recovery.com>',
+            'subject': 'Urgent: Verify your account',
+            'from': 'Security Alert <alerts@alerts.example.invalid>',
             'date': datetime.now().strftime('%a, %d %b %Y %H:%M:%S %z'),
-            'body_text': 'Your account has been HACKED! Click here: http://gmail-security-verify.com',
+            'body_text': 'Urgent: verify your password at https://verify.example.invalid before your account is suspended.',
             'body_html': '',
             'attachments': []
         },
         {
             'uid': 'job_demo1',
-            'subject': 'New Job Alert: Software Engineer at Google',
-            'from': 'LinkedIn Jobs <jobalerts-noreply@linkedin.com>',
+            'subject': 'New job alert: Software engineer',
+            'from': 'Example Jobs <jobs@careers.example.invalid>',
             'date': datetime.now().strftime('%a, %d %b %Y %H:%M:%S %z'),
-            'body_text': 'Apply now for Software Engineer position at Google',
+            'body_text': 'Applications for a software engineer position are open.',
             'body_html': '',
             'attachments': []
         },
         {
             'uid': 'supermarket_demo1',
             'subject': 'Your Grocery Order Confirmation',
-            'from': 'BigBasket <orders@bigbasket.com>',
+            'from': 'Example Groceries <orders@groceries.example.invalid>',
             'date': datetime.now().strftime('%a, %d %b %Y %H:%M:%S %z'),
             'body_text': 'Your order has been confirmed and will be delivered tomorrow',
             'body_html': '',
@@ -1001,7 +984,7 @@ def gmail_demo_scan():
         {
             'uid': 'persons_demo1',
             'subject': 'Weekend Plans - Let\'s catch up!',
-            'from': 'John Doe <john.doe@gmail.com>',
+            'from': 'Example Friend <friend@personal.example.invalid>',
             'date': datetime.now().strftime('%a, %d %b %Y %H:%M:%S %z'),
             'body_text': 'Let\'s catch up this weekend!',
             'body_html': '',
@@ -1013,33 +996,16 @@ def gmail_demo_scan():
     job_count = 0
     supermarket_count = 0
     persons_count = 0
-    phishing_count = 0
-    safe_count = 0
     
     for email_data in sample_emails:
         analysis = analyzer.analyze_email(email_data)
         
-        if analysis['category'] == 'phishing':
-            phishing_count += 1
-        elif analysis['category'] == 'job':
+        if analysis['category'] == 'job':
             job_count += 1
         elif analysis['category'] == 'supermarket':
             supermarket_count += 1
         elif analysis['category'] == 'persons':
             persons_count += 1
-        else:
-            safe_count += 1
-        
-        global email_stats
-        email_stats['total_scanned'] += 1
-        if analysis['is_phishing']:
-            email_stats['phishing_detected'] += 1
-        else:
-            email_stats['safe_emails'] += 1
-        
-        email_stats['job_emails'] = job_count
-        email_stats['supermarket_emails'] = supermarket_count
-        email_stats['persons_emails'] = persons_count
         
         results.append({
             'id': email_data['uid'],
@@ -1058,14 +1024,21 @@ def gmail_demo_scan():
             'is_demo': True
         })
     
-    email_stats['last_scan'] = datetime.now().isoformat()
+    demo_stats = {
+        'total_scanned': len(results),
+        'phishing_detected': sum(item['is_phishing'] for item in results),
+        'safe_emails': sum(not item['is_phishing'] for item in results),
+        'job_emails': job_count,
+        'supermarket_emails': supermarket_count,
+        'persons_emails': persons_count,
+    }
     
     return jsonify({
         'success': True,
         'count': len(results),
         'emails': results,
-        'stats': email_stats,
-        'message': 'Gmail demo scan completed'
+        'stats': demo_stats,
+        'message': 'Synthetic email analysis complete'
     })
 
 @app.route('/get_email_content/<email_id>')
@@ -1311,31 +1284,5 @@ def internal_server_error(e):
 # ============================================
 # 7. Main Entry Point
 # ============================================
-if __name__ == '__main__':
-    print("""
-    ╔════════════════════════════════════════════════════════════════╗
-    ║     AI PHISHING DETECTOR - Gmail.com (No OTP Version)         ║
-    ╠════════════════════════════════════════════════════════════════╣
-    ║                    EMAIL CATEGORIZATION ACTIVE                ║
-    ╠════════════════════════════════════════════════════════════════╣
-    ║                                                                ║
-    ║  🌐 Server: http://localhost:5000                              ║
-    ║  📧 Service: Gmail.com Only                                   ║
-    ║  🔍 Detection: Keywords + Display Name + Domain Analysis      ║
-    ║  📊 Categories: Phishing | Jobs | Supermarket | Persons | Safe   ║
-    ║  ✨ Authentication: Direct login (No OTP required)            ║
-    ║                                                                ║
-    ║  Press Ctrl+C to stop                                          ║
-    ╚══════════════════════════════════════════════════════════════════╝
-    """)
-    
-    os.makedirs('templates', exist_ok=True)
-    
-    socketio.run(
-        app,
-        host='0.0.0.0',
-        port=5000,
-        debug=True,
-        allow_unsafe_werkzeug=True,
-        log_output=True
-    )
+if __name__ == "__main__":
+    app.run(host="127.0.0.1")
