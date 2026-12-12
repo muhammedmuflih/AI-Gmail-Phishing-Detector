@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.log
+.env
+.env.*
+!.env.example
+/Phishing_Email*.csv
+/train/Phishing_Email.csv
+/train/Shopping_emails.csv
+/train/fake_job_postings.csv

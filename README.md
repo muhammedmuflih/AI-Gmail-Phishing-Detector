@@ -13,7 +13,9 @@ flowchart LR
     C --> D[Dashboard for human review]
 ```
 
-Select **Analyze example emails** to classify four built-in fixtures using reserved domains. The demo accepts no mailbox credentials and stores no email content. Legacy datasets and serialized models remain under separate review and are excluded from the Vercel function bundle. The demo runs without loading them. Treat its labels as a review aid.
+Select **Analyze example emails** to classify four built-in fixtures using reserved domains. The demo accepts no mailbox credentials and stores no email content. The current source tree excludes the legacy CSV datasets and application log. Saved training notebook outputs were cleared. Serialized models remain excluded from Vercel, and the demo does not load them. Treat the labels as a review aid.
+
+The training notebooks are retained as a record of the original experiments. Anyone reproducing them must supply synthetic or appropriately licensed data. Older commits may still contain versions of the removed files.
 
 ## Run locally
 
